@@ -1,0 +1,458 @@
+package io.github.ernestit.podbridge.service
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.service.quicksettings.TileService
+import android.content.ComponentName
+import android.view.KeyEvent
+import androidx.core.content.IntentCompat
+import io.github.ernestit.podbridge.R
+import io.github.ernestit.podbridge.aap.Aap
+import io.github.ernestit.podbridge.aap.AapConnection
+import io.github.ernestit.podbridge.aap.AapEvent
+import io.github.ernestit.podbridge.aap.BatteryReading
+import io.github.ernestit.podbridge.aap.ChargeState
+import io.github.ernestit.podbridge.aap.ControlId
+import io.github.ernestit.podbridge.aap.EarState
+import io.github.ernestit.podbridge.aap.NoiseMode
+import io.github.ernestit.podbridge.ble.ProximityInfo
+import io.github.ernestit.podbridge.ble.ProximityScanner
+import io.github.ernestit.podbridge.model.PodsRepo
+import io.github.ernestit.podbridge.model.PodsState
+import io.github.ernestit.podbridge.model.Prefs
+import io.github.ernestit.podbridge.popup.BatteryPopup
+import io.github.ernestit.podbridge.ui.MainActivity
+import java.util.concurrent.Executors
+import kotlin.concurrent.thread
+
+/**
+ * Stays running in the background: notices when AirPods connect, opens the control
+ * channel, keeps the shared state up to date and acts on what the AirPods report.
+ */
+class PodsService : Service() {
+
+    private val main = Handler(Looper.getMainLooper())
+    private val sendQueue = Executors.newSingleThreadExecutor()
+    private lateinit var prefs: Prefs
+    private lateinit var audio: AudioManager
+    private var scanner: ProximityScanner? = null
+    private var popup: BatteryPopup? = null
+
+    @Volatile private var target: BluetoothDevice? = null
+    @Volatile private var connection: AapConnection? = null
+    @Volatile private var session: Thread? = null
+
+    private var pausedByUs = false
+    private var volumeBeforeSpeaking: Int? = null
+    private var popupPending = false
+    private var lastPopupAt = 0L
+    private var lastLidOpen: Boolean? = null
+    private var lastNotificationText: String? = null
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val device: BluetoothDevice? = IntentCompat.getParcelableExtra(intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            when (intent.action) {
+                BluetoothDevice.ACTION_ACL_CONNECTED -> if (device != null && isAirPods(device)) {
+                    PodsRepo.log("AirPods connected: " + nameOf(device))
+                    popupPending = true
+                    main.postDelayed({ beginSession(device) }, 1500)
+                }
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> if (device != null && device.address == target?.address) {
+                    PodsRepo.log("AirPods disconnected")
+                    endSession()
+                }
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        audio = getSystemService(AudioManager::class.java)
+        popup = BatteryPopup(this)
+
+        createChannel()
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification(PodsRepo.state.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        } catch (e: Exception) {
+            // Without the Bluetooth permission the system refuses this service type.
+            PodsRepo.log("Could not start in the background: " + e.message)
+            stopSelf()
+            return
+        }
+
+        PodsRepo.sender = { packet -> enqueue(packet) }
+        PodsRepo.reconnect = { main.post { target?.let { d -> endSession(); beginSession(d) } ?: findConnectedAirPods() } }
+
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        }
+        registerReceiver(receiver, filter)
+
+        if (has(Manifest.permission.BLUETOOTH_SCAN)) {
+            scanner = ProximityScanner(this, { PodsRepo.log(it) }) { info -> main.post { onProximity(info) } }.also { it.start() }
+        }
+        findConnectedAirPods()
+        running = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    override fun onDestroy() {
+        running = false
+        PodsRepo.sender = null
+        PodsRepo.reconnect = null
+        try {
+            unregisterReceiver(receiver)
+        } catch (_: Exception) {
+        }
+        scanner?.stop()
+        endSession()
+        popup?.dismiss()
+        sendQueue.shutdownNow()
+        super.onDestroy()
+    }
+
+    // ---- finding the AirPods ----
+
+    private fun has(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    @SuppressLint("MissingPermission")
+    private fun nameOf(device: BluetoothDevice): String = try {
+        device.alias ?: device.name ?: device.address
+    } catch (_: SecurityException) {
+        device.address
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun isAirPods(device: BluetoothDevice): Boolean {
+        return try {
+            val uuids = device.uuids
+            if (uuids != null && uuids.any { it == AapConnection.AAP_UUID }) return true
+            val name = (device.name ?: "") + " " + (device.alias ?: "")
+            name.contains("AirPods", ignoreCase = true)
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    /** For when the service starts while the AirPods are already connected. */
+    @SuppressLint("MissingPermission")
+    private fun findConnectedAirPods() {
+        if (!has(Manifest.permission.BLUETOOTH_CONNECT)) return
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter ?: return
+        try {
+            adapter.getProfileProxy(this, object : BluetoothProfile.ServiceListener {
+                override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                    val device = try {
+                        proxy.connectedDevices.firstOrNull { isAirPods(it) }
+                    } catch (_: SecurityException) {
+                        null
+                    }
+                    adapter.closeProfileProxy(profile, proxy)
+                    if (device != null) main.post { beginSession(device) }
+                }
+
+                override fun onServiceDisconnected(profile: Int) {}
+            }, BluetoothProfile.A2DP)
+        } catch (e: Exception) {
+            PodsRepo.log("Could not look for connected AirPods: " + e.message)
+        }
+    }
+
+    // ---- control channel ----
+
+    private fun beginSession(device: BluetoothDevice) {
+        if (session?.isAlive == true && target?.address == device.address) return
+        target = device
+        PodsRepo.update { it.copy(bluetoothConnected = true, deviceName = nameOf(device), controlError = null) }
+        refreshNotification()
+        session = thread(name = "aap-session") { runSession(device) }
+    }
+
+    private fun endSession() {
+        target = null
+        connection?.close()
+        session?.interrupt()
+        session = null
+        pausedByUs = false
+        restoreVolume()
+        PodsRepo.update { PodsState() }
+        refreshNotification()
+    }
+
+    private fun runSession(device: BluetoothDevice) {
+        var failures = 0
+        while (target?.address == device.address && failures < MAX_ATTEMPTS) {
+            val c = AapConnection(device) { PodsRepo.log(it) }
+            try {
+                PodsRepo.log("Opening control channel…")
+                c.open()
+                connection = c
+                failures = 0
+                PodsRepo.update { it.copy(controlConnected = true, controlError = null) }
+                PodsRepo.log("Control channel open")
+                c.send(Aap.HANDSHAKE)
+                Thread.sleep(150)
+                c.send(Aap.SET_FEATURES)
+                Thread.sleep(150)
+                c.send(Aap.REQUEST_NOTIFICATIONS)
+                c.readLoop { packet -> onPacket(packet) }
+                PodsRepo.log("Control channel closed by the AirPods")
+            } catch (_: InterruptedException) {
+                return
+            } catch (e: Exception) {
+                failures++
+                val reason = e.message ?: e.javaClass.simpleName
+                PodsRepo.log("Control channel failed (" + failures + "/" + MAX_ATTEMPTS + "): " + reason)
+                PodsRepo.update { it.copy(controlError = reason) }
+            } finally {
+                c.close()
+                if (connection === c) connection = null
+                PodsRepo.update { it.copy(controlConnected = false) }
+            }
+            if (target?.address != device.address) return
+            try {
+                Thread.sleep(2000L * (failures + 1))
+            } catch (_: InterruptedException) {
+                return
+            }
+        }
+        if (failures >= MAX_ATTEMPTS) {
+            PodsRepo.log("Giving up on the control channel. Battery from the nearby broadcast still works.")
+        }
+    }
+
+    private fun enqueue(packet: ByteArray): Boolean {
+        val c = connection ?: return false
+        sendQueue.execute {
+            try {
+                c.send(packet)
+            } catch (e: Exception) {
+                PodsRepo.log("Send failed: " + e.message)
+            }
+        }
+        return true
+    }
+
+    private fun onPacket(packet: ByteArray) {
+        val event = Aap.parse(packet) ?: return
+        main.post { onEvent(event) }
+    }
+
+    private fun onEvent(event: AapEvent) {
+        when (event) {
+            is AapEvent.Battery -> {
+                PodsRepo.update {
+                    it.copy(
+                        left = event.left,
+                        right = event.right,
+                        // The case drops off the report when the lid closes; keep the last known level.
+                        case = event.case ?: it.case,
+                        batteryIsApproximate = false,
+                    )
+                }
+                refreshNotification()
+                if (popupPending) {
+                    popupPending = false
+                    showPopup()
+                }
+            }
+            is AapEvent.Ears -> onEars(event)
+            is AapEvent.Control -> onControl(event)
+            is AapEvent.ConversationLevel -> onConversationLevel(event.level)
+            is AapEvent.DeviceInfo -> {
+                val s = event.strings
+                PodsRepo.log("Device info: " + s.take(6).joinToString(" | "))
+                PodsRepo.update { it.copy(modelName = s.getOrNull(1) ?: it.modelName, firmware = s.getOrNull(4) ?: it.firmware) }
+            }
+            is AapEvent.Unknown -> {}
+        }
+    }
+
+    private fun onControl(c: AapEvent.Control) {
+        when (c.id) {
+            ControlId.LISTENING_MODE -> {
+                val mode = NoiseMode.from(c.value) ?: return
+                PodsRepo.update { it.copy(noiseMode = mode) }
+                TileService.requestListeningState(this, ComponentName(this, NoiseTileService::class.java))
+            }
+            ControlId.CONVERSATION_AWARENESS -> PodsRepo.update { it.copy(conversationAwareness = Aap.toggleValue(c.value)) }
+            ControlId.ONE_BUD_ANC -> PodsRepo.update { it.copy(oneBudAnc = Aap.toggleValue(c.value)) }
+            ControlId.EAR_DETECTION -> PodsRepo.update { it.copy(earDetection = Aap.toggleValue(c.value)) }
+            ControlId.ALLOW_OFF_MODE -> PodsRepo.update { it.copy(allowOffMode = Aap.toggleValue(c.value)) }
+            ControlId.PERSONALIZED_VOLUME -> PodsRepo.update { it.copy(personalizedVolume = Aap.toggleValue(c.value)) }
+            ControlId.VOLUME_SWIPE -> PodsRepo.update { it.copy(volumeSwipe = Aap.toggleValue(c.value)) }
+            ControlId.ADAPTIVE_STRENGTH -> PodsRepo.update { it.copy(adaptiveStrength = c.value) }
+        }
+    }
+
+    // ---- ear detection: pause and resume ----
+
+    private fun onEars(e: AapEvent.Ears) {
+        val before = PodsRepo.state.value.budsInEar
+        PodsRepo.update { it.copy(primaryEar = e.primary, secondaryEar = e.secondary) }
+        val after = PodsRepo.state.value.budsInEar
+        if (!prefs.autoPause || before == after) return
+        if (after < before && after < 2) {
+            if (audio.isMusicActive) {
+                mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                pausedByUs = true
+            }
+        } else if (after == 2 && pausedByUs) {
+            mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+            pausedByUs = false
+        }
+    }
+
+    private fun mediaKey(code: Int) {
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    }
+
+    // ---- conversation awareness: lower the volume while the wearer speaks ----
+
+    private fun onConversationLevel(level: Int) {
+        if (!prefs.lowerVolumeWhenSpeaking) return
+        if (level == 1 || level == 2) {
+            if (volumeBeforeSpeaking == null) {
+                val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val lowered = (current * 0.35f).toInt().coerceAtLeast(1)
+                if (lowered < current) {
+                    volumeBeforeSpeaking = current
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, lowered, 0)
+                }
+            }
+        } else if (level == 3 || level >= 6) {
+            restoreVolume()
+        }
+    }
+
+    private fun restoreVolume() {
+        val v = volumeBeforeSpeaking ?: return
+        volumeBeforeSpeaking = null
+        try {
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ---- nearby broadcast: battery fallback and the lid ----
+
+    private fun onProximity(info: ProximityInfo) {
+        // Other people's AirPods broadcast too, and the address is random, so only
+        // trust a broadcast that is clearly right next to the phone.
+        if (info.rssi < NEAR_RSSI) return
+        val state = PodsRepo.state.value
+        val lidJustOpened = lastLidOpen == false && info.lidOpen
+        lastLidOpen = info.lidOpen
+
+        if (!state.controlConnected) {
+            PodsRepo.update {
+                it.copy(
+                    left = reading(info.left, info.leftCharging),
+                    right = reading(info.right, info.rightCharging),
+                    case = reading(info.case, info.caseCharging) ?: it.case,
+                    batteryIsApproximate = true,
+                    lidOpen = info.lidOpen,
+                    modelName = it.modelName ?: info.modelName,
+                )
+            }
+            refreshNotification()
+        } else {
+            PodsRepo.update { it.copy(lidOpen = info.lidOpen, case = it.case ?: reading(info.case, info.caseCharging)) }
+        }
+        if (lidJustOpened) showPopup()
+    }
+
+    private fun reading(level: Int?, charging: Boolean): BatteryReading? =
+        level?.let { BatteryReading(it, if (charging) ChargeState.CHARGING else ChargeState.DISCHARGING) }
+
+    private fun showPopup() {
+        if (!prefs.popup) return
+        val state = PodsRepo.state.value
+        if (!state.hasBattery) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPopupAt < 15_000) return
+        lastPopupAt = now
+        popup?.show(state)
+    }
+
+    // ---- notification ----
+
+    private fun createChannel() {
+        val channel = NotificationChannel(CHANNEL_ID, getString(R.string.channel_status), NotificationManager.IMPORTANCE_LOW)
+        channel.setShowBadge(false)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    }
+
+    private fun notificationText(state: PodsState): String = when {
+        state.hasBattery -> state.batterySummary()
+        state.bluetoothConnected -> getString(R.string.status_connected)
+        else -> getString(R.string.status_waiting)
+    }
+
+    private fun buildNotification(state: PodsState): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_pods)
+            .setContentTitle(state.deviceName ?: getString(R.string.app_name))
+            .setContentText(notificationText(state))
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+    }
+
+    private fun refreshNotification() {
+        val state = PodsRepo.state.value
+        val text = (state.deviceName ?: "") + "|" + notificationText(state)
+        if (text == lastNotificationText) return
+        lastNotificationText = text
+        try {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(state))
+        } catch (_: SecurityException) {
+        }
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "status"
+        private const val NOTIFICATION_ID = 1
+        private const val MAX_ATTEMPTS = 4
+        private const val NEAR_RSSI = -60
+
+        @Volatile var running = false
+            private set
+
+        fun start(context: Context) {
+            context.startForegroundService(Intent(context, PodsService::class.java))
+        }
+    }
+}

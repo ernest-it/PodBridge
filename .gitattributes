@@ -1,0 +1,26 @@
+# Line endings are load-bearing here.
+#
+# scripts/ runs on the phone under Android's mksh. A CRLF checkout gives every
+# script a trailing \r: the shebang becomes "#!/system/bin/sh\r" (bad
+# interpreter) and every command line ends in a stray carriage return. Cloning
+# this repo on Windows without this file produces a tree that builds fine and
+# fails on the device in a way that looks like a phone problem.
+#
+# So: LF everywhere, enforced in the index, regardless of platform or the
+# developer's core.autocrlf setting.
+
+* text=auto eol=lf
+
+*.sh      text eol=lf
+gradlew   text eol=lf
+
+# Windows-only entry point; CRLF is correct for cmd.exe.
+*.bat     text eol=crlf
+
+# Never munge these.
+*.jks     binary
+*.keystore binary
+*.apk     binary
+*.jar     binary
+*.tar.gz  binary
+*.png     binary

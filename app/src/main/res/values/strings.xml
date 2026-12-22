@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">PodBridge</string>
+    <string name="channel_status">AirPods status</string>
+    <string name="status_waiting">Waiting for AirPods</string>
+    <string name="status_connected">Connected</string>
+    <string name="tile_label">Noise control</string>
+    <string name="tile_not_connected">Not connected</string>
+    <string name="left">Left</string>
+    <string name="right">Right</string>
+    <string name="case_label">Case</string>
+    <string name="charging">Charging</string>
+</resources>
