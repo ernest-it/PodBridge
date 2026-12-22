@@ -1,6 +1,7 @@
 package io.github.ernestit.podbridge.aap
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import android.bluetooth.BluetoothSocketSettings
@@ -18,7 +19,11 @@ import java.lang.reflect.Constructor
  * connection then succeeds depends on the phone's Bluetooth stack: older stacks fail to
  * negotiate the channel with AirPods at all.
  */
-class AapConnection(private val device: BluetoothDevice, private val log: (String) -> Unit) {
+class AapConnection(
+    private val device: BluetoothDevice,
+    private val adapter: BluetoothAdapter?,
+    private val log: (String) -> Unit,
+) {
 
     @Volatile private var socket: BluetoothSocket? = null
 
@@ -123,7 +128,8 @@ class AapConnection(private val device: BluetoothDevice, private val log: (Strin
     /**
      * The constructor's shape has changed between Android versions, so arguments are filled
      * in by parameter type: the integers are (type, port) or (type, file descriptor, port),
-     * and the first two booleans are authenticate and encrypt.
+     * the first two booleans are authenticate and encrypt, and Android 17 and later also
+     * want the Bluetooth adapter.
      */
     private fun argumentsFor(c: Constructor<*>): Array<Any?>? {
         val types = c.parameterTypes
@@ -143,6 +149,8 @@ class AapConnection(private val device: BluetoothDevice, private val log: (Strin
                 t == Int::class.javaPrimitiveType -> ints[intIndex++]
                 t == Boolean::class.javaPrimitiveType -> boolIndex++ < 2
                 t == BluetoothDevice::class.java -> device
+                // Android 17 added the adapter as a leading parameter.
+                t == BluetoothAdapter::class.java -> adapter ?: return null
                 t == ParcelUuid::class.java -> AAP_UUID
                 else -> return null
             }

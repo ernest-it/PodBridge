@@ -209,7 +209,7 @@ class PodsService : Service() {
     private fun runSession(device: BluetoothDevice) {
         var failures = 0
         while (target?.address == device.address && failures < MAX_ATTEMPTS) {
-            val c = AapConnection(device) { PodsRepo.log(it) }
+            val c = AapConnection(device, getSystemService(BluetoothManager::class.java)?.adapter) { PodsRepo.log(it) }
             try {
                 PodsRepo.log("Opening control channel… (" + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", API " + Build.VERSION.SDK_INT + ")")
                 c.open()
