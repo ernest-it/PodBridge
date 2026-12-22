@@ -62,6 +62,9 @@ object ProximityParser {
         )
     }
 
+    /** Models whose broadcast layout this parser is known to read correctly. */
+    fun isKnownModel(model: Int): Boolean = modelName(model) != "AirPods"
+
     private fun level(nibble: Int): Int? = if (nibble in 0..10) nibble * 10 else null
 
     fun modelName(model: Int): String = when (model) {

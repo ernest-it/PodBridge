@@ -64,6 +64,9 @@ object PodsRepo {
     /** Set by the service while it runs. Returns false when there is no control channel. */
     @Volatile var sender: ((ByteArray) -> Boolean)? = null
 
+    /** Set by the service while it runs: told about each on/off setting the user changes. */
+    @Volatile var onToggleSet: ((Int, Boolean) -> Unit)? = null
+
     /** Set by the service while it runs: drop the control channel and connect again. */
     @Volatile var reconnect: (() -> Unit)? = null
 
@@ -76,7 +79,10 @@ object PodsRepo {
      * because the AirPods do not always confirm a change back to the device that made it.
      */
     fun setToggle(id: Int, on: Boolean) {
-        if (send(Aap.setToggle(id, on))) applyControl(id, if (on) 1 else 2)
+        if (send(Aap.setToggle(id, on))) {
+            applyControl(id, if (on) 1 else 2)
+            onToggleSet?.invoke(id, on)
+        }
     }
 
     /** Records a setting value, whether reported by the AirPods or just sent to them. */

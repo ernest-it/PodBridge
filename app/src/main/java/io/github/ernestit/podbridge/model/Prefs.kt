@@ -17,6 +17,12 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("popup", true)
         set(v) = sp.edit().putBoolean("popup", v).apply()
 
+    /** The last value this app set for an AirPods setting that the AirPods do not report back. */
+    fun rememberedSetting(id: Int): Boolean? =
+        if (sp.contains("setting_" + id)) sp.getBoolean("setting_" + id, false) else null
+
+    fun rememberSetting(id: Int, on: Boolean) = sp.edit().putBoolean("setting_" + id, on).apply()
+
     /** Lower media volume while conversation awareness hears you speaking. */
     var lowerVolumeWhenSpeaking: Boolean
         get() = sp.getBoolean("lowerVolumeWhenSpeaking", true)

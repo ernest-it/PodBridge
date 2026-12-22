@@ -36,6 +36,7 @@ import io.github.ernestit.podbridge.aap.ChargeState
 import io.github.ernestit.podbridge.aap.ControlId
 import io.github.ernestit.podbridge.aap.EarState
 import io.github.ernestit.podbridge.ble.ProximityInfo
+import io.github.ernestit.podbridge.ble.ProximityParser
 import io.github.ernestit.podbridge.ble.ProximityScanner
 import io.github.ernestit.podbridge.model.PodsRepo
 import io.github.ernestit.podbridge.model.PodsState
@@ -64,6 +65,7 @@ class PodsService : Service() {
 
     private var pausedByUs = false
     private var volumeBeforeSpeaking: Int? = null
+    private var lastConversationLevel = -1
     private var popupPending = false
     private var lastPopupAt = 0L
     private var lastLidOpen: Boolean? = null
@@ -105,6 +107,7 @@ class PodsService : Service() {
         }
 
         PodsRepo.sender = { packet -> enqueue(packet) }
+        PodsRepo.onToggleSet = { id, on -> prefs.rememberSetting(id, on) }
         PodsRepo.reconnect = { main.post { target?.let { d -> endSession(); beginSession(d) } ?: findConnectedAirPods() } }
 
         val filter = IntentFilter().apply {
@@ -125,6 +128,7 @@ class PodsService : Service() {
     override fun onDestroy() {
         running = false
         PodsRepo.sender = null
+        PodsRepo.onToggleSet = null
         PodsRepo.reconnect = null
         try {
             unregisterReceiver(receiver)
@@ -214,7 +218,16 @@ class PodsService : Service() {
                 c.open()
                 connection = c
                 failures = 0
-                PodsRepo.update { it.copy(controlConnected = true, controlError = null) }
+                // Ear detection and Allow Off are never reported by the AirPods, so start from
+                // what this app last set, or the factory default.
+                PodsRepo.update {
+                    it.copy(
+                        controlConnected = true,
+                        controlError = null,
+                        earDetection = prefs.rememberedSetting(ControlId.EAR_DETECTION) ?: true,
+                        allowOffMode = prefs.rememberedSetting(ControlId.ALLOW_OFF_MODE) ?: false,
+                    )
+                }
                 PodsRepo.log("Control channel open")
                 c.send(Aap.HANDSHAKE)
                 Thread.sleep(150)
@@ -268,6 +281,7 @@ class PodsService : Service() {
     private fun onEvent(event: AapEvent) {
         when (event) {
             is AapEvent.Battery -> {
+                PodsRepo.log("Battery: left " + describe(event.left) + ", right " + describe(event.right) + ", case " + describe(event.case))
                 PodsRepo.update {
                     it.copy(
                         left = event.left,
@@ -305,7 +319,11 @@ class PodsService : Service() {
 
     // ---- ear detection: pause and resume ----
 
+    private fun describe(r: BatteryReading?): String =
+        if (r == null) "not present" else r.level.toString() + "%" + (if (r.charging) " charging" else "")
+
     private fun onEars(e: AapEvent.Ears) {
+        PodsRepo.log("Ears: primary " + e.primary + ", secondary " + e.secondary)
         val before = PodsRepo.state.value.budsInEar
         PodsRepo.update { it.copy(primaryEar = e.primary, secondaryEar = e.secondary) }
         val after = PodsRepo.state.value.budsInEar
@@ -329,6 +347,10 @@ class PodsService : Service() {
     // ---- conversation awareness: lower the volume while the wearer speaks ----
 
     private fun onConversationLevel(level: Int) {
+        if (level != lastConversationLevel) {
+            lastConversationLevel = level
+            PodsRepo.log("Conversation awareness level " + level)
+        }
         if (!prefs.lowerVolumeWhenSpeaking) return
         if (level == 1 || level == 2) {
             if (volumeBeforeSpeaking == null) {
@@ -364,6 +386,9 @@ class PodsService : Service() {
         lastLidOpen = info.lidOpen
 
         if (!state.controlConnected) {
+            // Only use the broadcast for battery when it comes from a model whose layout is known;
+            // other Apple and Beats products nearby use the same message with different fields.
+            if (!ProximityParser.isKnownModel(info.model)) return
             PodsRepo.update {
                 it.copy(
                     left = reading(info.left, info.leftCharging),
