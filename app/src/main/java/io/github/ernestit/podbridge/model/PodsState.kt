@@ -1,6 +1,8 @@
 package io.github.ernestit.podbridge.model
 
+import io.github.ernestit.podbridge.aap.Aap
 import io.github.ernestit.podbridge.aap.BatteryReading
+import io.github.ernestit.podbridge.aap.ControlId
 import io.github.ernestit.podbridge.aap.EarState
 import io.github.ernestit.podbridge.aap.NoiseMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,6 +70,28 @@ object PodsRepo {
     fun update(change: (PodsState) -> PodsState) = _state.update(change)
 
     fun send(packet: ByteArray): Boolean = sender?.invoke(packet) ?: false
+
+    /**
+     * Changes an on/off setting on the AirPods. The screen is updated straight away,
+     * because the AirPods do not always confirm a change back to the device that made it.
+     */
+    fun setToggle(id: Int, on: Boolean) {
+        if (send(Aap.setToggle(id, on))) applyControl(id, if (on) 1 else 2)
+    }
+
+    /** Records a setting value, whether reported by the AirPods or just sent to them. */
+    fun applyControl(id: Int, value: Int) {
+        when (id) {
+            ControlId.LISTENING_MODE -> NoiseMode.from(value)?.let { mode -> update { it.copy(noiseMode = mode) } }
+            ControlId.CONVERSATION_AWARENESS -> update { it.copy(conversationAwareness = Aap.toggleValue(value)) }
+            ControlId.ONE_BUD_ANC -> update { it.copy(oneBudAnc = Aap.toggleValue(value)) }
+            ControlId.EAR_DETECTION -> update { it.copy(earDetection = Aap.toggleValue(value)) }
+            ControlId.ALLOW_OFF_MODE -> update { it.copy(allowOffMode = Aap.toggleValue(value)) }
+            ControlId.PERSONALIZED_VOLUME -> update { it.copy(personalizedVolume = Aap.toggleValue(value)) }
+            ControlId.VOLUME_SWIPE -> update { it.copy(volumeSwipe = Aap.toggleValue(value)) }
+            ControlId.ADAPTIVE_STRENGTH -> update { it.copy(adaptiveStrength = value) }
+        }
+    }
 
     private val time = SimpleDateFormat("HH:mm:ss", Locale.US)
 

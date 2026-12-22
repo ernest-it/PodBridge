@@ -35,7 +35,6 @@ import io.github.ernestit.podbridge.aap.BatteryReading
 import io.github.ernestit.podbridge.aap.ChargeState
 import io.github.ernestit.podbridge.aap.ControlId
 import io.github.ernestit.podbridge.aap.EarState
-import io.github.ernestit.podbridge.aap.NoiseMode
 import io.github.ernestit.podbridge.ble.ProximityInfo
 import io.github.ernestit.podbridge.ble.ProximityScanner
 import io.github.ernestit.podbridge.model.PodsRepo
@@ -253,6 +252,7 @@ class PodsService : Service() {
         sendQueue.execute {
             try {
                 c.send(packet)
+                PodsRepo.log("Sent " + Aap.hex(packet))
             } catch (e: Exception) {
                 PodsRepo.log("Send failed: " + e.message)
             }
@@ -291,24 +291,15 @@ class PodsService : Service() {
                 PodsRepo.log("Device info: " + s.take(6).joinToString(" | "))
                 PodsRepo.update { it.copy(modelName = s.getOrNull(1) ?: it.modelName, firmware = s.getOrNull(4) ?: it.firmware) }
             }
-            is AapEvent.Unknown -> {}
+            is AapEvent.Unknown -> PodsRepo.log("Unhandled packet, opcode 0x" + String.format("%04X", event.opcode) + ", " + event.size + " bytes")
         }
     }
 
     private fun onControl(c: AapEvent.Control) {
-        when (c.id) {
-            ControlId.LISTENING_MODE -> {
-                val mode = NoiseMode.from(c.value) ?: return
-                PodsRepo.update { it.copy(noiseMode = mode) }
-                TileService.requestListeningState(this, ComponentName(this, NoiseTileService::class.java))
-            }
-            ControlId.CONVERSATION_AWARENESS -> PodsRepo.update { it.copy(conversationAwareness = Aap.toggleValue(c.value)) }
-            ControlId.ONE_BUD_ANC -> PodsRepo.update { it.copy(oneBudAnc = Aap.toggleValue(c.value)) }
-            ControlId.EAR_DETECTION -> PodsRepo.update { it.copy(earDetection = Aap.toggleValue(c.value)) }
-            ControlId.ALLOW_OFF_MODE -> PodsRepo.update { it.copy(allowOffMode = Aap.toggleValue(c.value)) }
-            ControlId.PERSONALIZED_VOLUME -> PodsRepo.update { it.copy(personalizedVolume = Aap.toggleValue(c.value)) }
-            ControlId.VOLUME_SWIPE -> PodsRepo.update { it.copy(volumeSwipe = Aap.toggleValue(c.value)) }
-            ControlId.ADAPTIVE_STRENGTH -> PodsRepo.update { it.copy(adaptiveStrength = c.value) }
+        PodsRepo.log("AirPods report setting 0x" + String.format("%02X", c.id) + " = " + c.value + (if (c.value2 != 0) "," + c.value2 else ""))
+        PodsRepo.applyControl(c.id, c.value)
+        if (c.id == ControlId.LISTENING_MODE) {
+            TileService.requestListeningState(this, ComponentName(this, NoiseTileService::class.java))
         }
     }
 

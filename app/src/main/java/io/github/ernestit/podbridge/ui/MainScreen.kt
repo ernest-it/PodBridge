@@ -225,32 +225,32 @@ private fun AirPodsSettingsSection(state: PodsState) {
             "Conversation Awareness",
             "Lowers media and lets voices through when you start speaking.",
             state.conversationAwareness, enabled,
-        ) { PodsRepo.send(Aap.setToggle(ControlId.CONVERSATION_AWARENESS, it)) }
+        ) { PodsRepo.setToggle(ControlId.CONVERSATION_AWARENESS, it) }
         ToggleRow(
             "Noise Cancellation with one AirPod",
             "Keeps noise cancellation on when only one AirPod is in your ear.",
             state.oneBudAnc, enabled,
-        ) { PodsRepo.send(Aap.setToggle(ControlId.ONE_BUD_ANC, it)) }
+        ) { PodsRepo.setToggle(ControlId.ONE_BUD_ANC, it) }
         ToggleRow(
             "Automatic ear detection",
             "Lets the AirPods tell the phone when they are in your ears.",
             state.earDetection, enabled,
-        ) { PodsRepo.send(Aap.setToggle(ControlId.EAR_DETECTION, it)) }
+        ) { PodsRepo.setToggle(ControlId.EAR_DETECTION, it) }
         ToggleRow(
             "Personalized Volume",
             "Adjusts media volume to your surroundings.",
             state.personalizedVolume, enabled,
-        ) { PodsRepo.send(Aap.setToggle(ControlId.PERSONALIZED_VOLUME, it)) }
+        ) { PodsRepo.setToggle(ControlId.PERSONALIZED_VOLUME, it) }
         ToggleRow(
             "Volume swipe",
             "Swipe the stem to change the volume.",
             state.volumeSwipe, enabled,
-        ) { PodsRepo.send(Aap.setToggle(ControlId.VOLUME_SWIPE, it)) }
+        ) { PodsRepo.setToggle(ControlId.VOLUME_SWIPE, it) }
         ToggleRow(
             "Allow Off listening mode",
             "Adds Off to the noise control choices.",
             state.allowOffMode, enabled,
-        ) { PodsRepo.send(Aap.setToggle(ControlId.ALLOW_OFF_MODE, it)) }
+        ) { PodsRepo.setToggle(ControlId.ALLOW_OFF_MODE, it) }
     }
 }
 
