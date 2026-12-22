@@ -102,7 +102,7 @@ private fun Header(state: PodsState) {
         )
         val status = when {
             state.controlConnected -> listOfNotNull(state.modelName, "Connected").joinToString(" · ")
-            state.bluetoothConnected -> "Connected for audio. Settings are not available on this phone yet."
+            state.bluetoothConnected -> "Connected for audio. The control channel is not open, so settings are unavailable."
             state.hasBattery -> "Nearby, not connected"
             else -> "Waiting for AirPods"
         }
@@ -208,7 +208,8 @@ private fun NoiseSection(state: PodsState) {
         if (!enabled) {
             Spacer(Modifier.height(8.dp))
             Text(
-                "Connect your AirPods to change this.",
+                if (state.bluetoothConnected) "Not available: the control channel to your AirPods is not open. See Connection details below."
+                else "Connect your AirPods to change this.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

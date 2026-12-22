@@ -15,11 +15,25 @@ class ProximityScanner(
     private val onInfo: (ProximityInfo) -> Unit,
 ) {
     private var running = false
+    private var lastRaw = ""
+    private var lastRawAt = 0L
+
+    /** Records the raw broadcast when it changes, so a wrong reading can be diagnosed from the log. */
+    private fun logRaw(data: ByteArray, rssi: Int) {
+        if (rssi < -70) return
+        val hex = data.take(11).joinToString(" ") { String.format("%02X", it.toInt() and 0xFF) }
+        val now = System.currentTimeMillis()
+        if (hex == lastRaw || now - lastRawAt < 3000) return
+        lastRaw = hex
+        lastRawAt = now
+        log("Broadcast (signal " + rssi + "): " + hex)
+    }
 
     private val callback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val data = result.scanRecord?.getManufacturerSpecificData(ProximityParser.APPLE_COMPANY_ID)
             val info = ProximityParser.parse(data, result.rssi) ?: return
+            logRaw(data!!, result.rssi)
             onInfo(info)
         }
 
