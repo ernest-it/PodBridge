@@ -3,6 +3,8 @@ package io.github.ernestit.podbridge.aap
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
+import android.bluetooth.BluetoothSocketSettings
+import android.os.Build
 import android.os.ParcelUuid
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.io.IOException
@@ -56,24 +58,67 @@ class AapConnection(private val device: BluetoothDevice, private val log: (Strin
     }
 
     private fun createSocket(): BluetoothSocket {
-        try {
+        val notes = ArrayList<String>()
+
+        val exempted = try {
             HiddenApiBypass.addHiddenApiExemptions("Landroid/bluetooth/")
         } catch (t: Throwable) {
-            log("Could not lift the hidden API restriction: " + t)
+            notes.add("exemption threw " + t)
+            false
         }
-        val failures = ArrayList<String>()
-        val constructors = BluetoothSocket::class.java.declaredConstructors.sortedBy { it.parameterTypes.size }
-        for (c in constructors) {
+        notes.add("exempted=" + exempted)
+
+        // Two ways of listing the constructors: plain reflection (works once the
+        // exemption is in place) and the bypass library's own lookup.
+        val candidates = LinkedHashMap<String, Constructor<*>>()
+        try {
+            for (c in BluetoothSocket::class.java.declaredConstructors) candidates[signature(c)] = c
+        } catch (t: Throwable) {
+            notes.add("reflection threw " + t)
+        }
+        try {
+            for (m in HiddenApiBypass.getDeclaredMethods(BluetoothSocket::class.java)) {
+                if (m is Constructor<*>) candidates.putIfAbsent(signature(m), m)
+            }
+        } catch (t: Throwable) {
+            notes.add("bypass lookup threw " + t)
+        }
+        notes.add("constructors=" + candidates.keys.joinToString(" ") { "(" + it + ")" })
+
+        for (c in candidates.values.sortedBy { it.parameterTypes.size }) {
             val args = argumentsFor(c) ?: continue
             try {
                 c.isAccessible = true
-                return c.newInstance(*args) as BluetoothSocket
+                val s = c.newInstance(*args) as BluetoothSocket
+                log("Socket made with (" + signature(c) + ")")
+                return s
             } catch (t: Throwable) {
-                failures.add(c.parameterTypes.joinToString(",") { it.simpleName } + " -> " + (t.cause ?: t))
+                notes.add("(" + signature(c) + ") failed: " + (t.cause ?: t))
             }
         }
-        throw IOException("No usable BluetoothSocket constructor. " + failures.joinToString("; "))
+
+        // Last resort: the public socket settings API. It is documented for RFCOMM and
+        // LE sockets, but some stacks accept a classic L2CAP type as well.
+        if (Build.VERSION.SDK_INT >= 36) {
+            try {
+                val settings = BluetoothSocketSettings.Builder()
+                    .setSocketType(BluetoothSocket.TYPE_L2CAP)
+                    .setL2capPsm(Aap.PSM)
+                    .setEncryptionRequired(true)
+                    .setAuthenticationRequired(true)
+                    .build()
+                @SuppressLint("MissingPermission")
+                val s = device.createUsingSocketSettings(settings)
+                log("Socket made with the public socket settings API")
+                return s
+            } catch (t: Throwable) {
+                notes.add("socket settings failed: " + t)
+            }
+        }
+        throw IOException("Could not create the socket. " + notes.joinToString("; "))
     }
+
+    private fun signature(c: Constructor<*>): String = c.parameterTypes.joinToString(",") { it.simpleName }
 
     /**
      * The constructor's shape has changed between Android versions, so arguments are filled

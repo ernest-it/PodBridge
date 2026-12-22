@@ -18,6 +18,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -210,7 +211,7 @@ class PodsService : Service() {
         while (target?.address == device.address && failures < MAX_ATTEMPTS) {
             val c = AapConnection(device) { PodsRepo.log(it) }
             try {
-                PodsRepo.log("Opening control channel…")
+                PodsRepo.log("Opening control channel… (" + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", API " + Build.VERSION.SDK_INT + ")")
                 c.open()
                 connection = c
                 failures = 0

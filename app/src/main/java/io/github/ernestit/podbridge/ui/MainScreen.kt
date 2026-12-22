@@ -1,5 +1,7 @@
 package io.github.ernestit.podbridge.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.media.AudioManager
 import android.os.Build
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.ernestit.podbridge.BuildConfig
 import io.github.ernestit.podbridge.aap.Aap
 import io.github.ernestit.podbridge.aap.BatteryReading
 import io.github.ernestit.podbridge.aap.ControlId
@@ -315,6 +318,7 @@ private fun spatialStatus(context: Context): String {
 @Composable
 private fun DiagnosticsSection(state: PodsState, log: List<String>) {
     var expanded by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     Section("Connection details") {
         val line = when {
             state.controlConnected -> "Control channel: open" + (state.firmware?.let { " · firmware " + it } ?: "")
@@ -325,6 +329,10 @@ private fun DiagnosticsSection(state: PodsState, log: List<String>) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { PodsRepo.reconnect?.invoke() }) { Text("Reconnect") }
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide log" else "Show log") }
+            TextButton(onClick = {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                clipboard.setPrimaryClip(ClipData.newPlainText("PodBridge log", deviceSummary() + "\n" + log.joinToString("\n")))
+            }) { Text("Copy log") }
         }
         if (expanded) {
             Text(
@@ -335,6 +343,9 @@ private fun DiagnosticsSection(state: PodsState, log: List<String>) {
         }
     }
 }
+
+private fun deviceSummary(): String =
+    "PodBridge " + BuildConfig.VERSION_NAME + " · " + Build.MANUFACTURER + " " + Build.MODEL + " · Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")"
 
 @Composable
 private fun ToggleRow(title: String, description: String, checked: Boolean?, enabled: Boolean, onChange: (Boolean) -> Unit) {
