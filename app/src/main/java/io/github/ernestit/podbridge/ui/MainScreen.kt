@@ -82,6 +82,14 @@ fun MainScreen(
                 return@Column
             }
 
+            if (prefs.popup && !overlayGranted) {
+                Section("Battery card needs a permission") {
+                    Text("To show the battery card when you open the case, allow PodBridge to display over other apps.")
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = onRequestOverlay) { Text("Allow") }
+                }
+            }
+
             BatterySection(state)
             NoiseSection(state)
             AirPodsSettingsSection(state)
@@ -280,6 +288,8 @@ private fun PhoneSettingsSection(prefs: Prefs, overlayGranted: Boolean, onReques
                 color = MaterialTheme.colorScheme.error,
             )
             TextButton(onClick = onRequestOverlay) { Text("Allow display over other apps") }
+        } else if (popup) {
+            TextButton(onClick = { PodsRepo.showBatteryCard?.invoke() }) { Text("Show the battery card now") }
         }
     }
 }

@@ -70,6 +70,8 @@ class PodsService : Service() {
     private var lastPopupAt = 0L
     private var lastLidOpen: Boolean? = null
     private var lastNotificationText: String? = null
+    private var caseWasPresent = false
+    private val lastLogged = HashMap<String, String>()
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -108,6 +110,7 @@ class PodsService : Service() {
 
         PodsRepo.sender = { packet -> enqueue(packet) }
         PodsRepo.onToggleSet = { id, on -> prefs.rememberSetting(id, on) }
+        PodsRepo.showBatteryCard = { main.post { showPopup(force = true) } }
         PodsRepo.reconnect = { main.post { target?.let { d -> endSession(); beginSession(d) } ?: findConnectedAirPods() } }
 
         val filter = IntentFilter().apply {
@@ -130,6 +133,7 @@ class PodsService : Service() {
         PodsRepo.sender = null
         PodsRepo.onToggleSet = null
         PodsRepo.reconnect = null
+        PodsRepo.showBatteryCard = null
         try {
             unregisterReceiver(receiver)
         } catch (_: Exception) {
@@ -204,6 +208,8 @@ class PodsService : Service() {
         session?.interrupt()
         session = null
         pausedByUs = false
+        caseWasPresent = false
+        lastLogged.clear()
         restoreVolume()
         PodsRepo.update { PodsState() }
         refreshNotification()
@@ -281,7 +287,11 @@ class PodsService : Service() {
     private fun onEvent(event: AapEvent) {
         when (event) {
             is AapEvent.Battery -> {
-                PodsRepo.log("Battery: left " + describe(event.left) + ", right " + describe(event.right) + ", case " + describe(event.case))
+                logOnce("Battery: left " + describe(event.left) + ", right " + describe(event.right) + ", case " + describe(event.case))
+                // The case only reports while its lid is open with an AirPod inside, so the case
+                // showing up means it was just opened.
+                val caseAppeared = event.case != null && !caseWasPresent
+                caseWasPresent = event.case != null
                 PodsRepo.update {
                     it.copy(
                         left = event.left,
@@ -292,9 +302,12 @@ class PodsService : Service() {
                     )
                 }
                 refreshNotification()
-                if (popupPending) {
+                if (popupPending || caseAppeared) {
                     popupPending = false
                     showPopup()
+                } else if (popup?.isShowing == true) {
+                    // Keep an open card current: the case level arrives a moment after the AirPods.
+                    popup?.show(PodsRepo.state.value)
                 }
             }
             is AapEvent.Ears -> onEars(event)
@@ -310,7 +323,7 @@ class PodsService : Service() {
     }
 
     private fun onControl(c: AapEvent.Control) {
-        PodsRepo.log("AirPods report setting 0x" + String.format("%02X", c.id) + " = " + c.value + (if (c.value2 != 0) "," + c.value2 else ""))
+        logOnce("AirPods report setting 0x" + String.format("%02X", c.id) + " = " + c.value + (if (c.value2 != 0) "," + c.value2 else ""))
         PodsRepo.applyControl(c.id, c.value)
         if (c.id == ControlId.LISTENING_MODE) {
             TileService.requestListeningState(this, ComponentName(this, NoiseTileService::class.java))
@@ -323,7 +336,7 @@ class PodsService : Service() {
         if (r == null) "not present" else r.level.toString() + "%" + (if (r.charging) " charging" else "")
 
     private fun onEars(e: AapEvent.Ears) {
-        PodsRepo.log("Ears: primary " + e.primary + ", secondary " + e.secondary)
+        logOnce("Ears: primary " + e.primary + ", secondary " + e.secondary)
         val before = PodsRepo.state.value.budsInEar
         PodsRepo.update { it.copy(primaryEar = e.primary, secondaryEar = e.secondary) }
         val after = PodsRepo.state.value.budsInEar
@@ -409,14 +422,24 @@ class PodsService : Service() {
     private fun reading(level: Int?, charging: Boolean): BatteryReading? =
         level?.let { BatteryReading(it, if (charging) ChargeState.CHARGING else ChargeState.DISCHARGING) }
 
-    private fun showPopup() {
-        if (!prefs.popup) return
+    private fun showPopup(force: Boolean = false) {
+        if (!prefs.popup && !force) return
         val state = PodsRepo.state.value
-        if (!state.hasBattery) return
+        if (!state.hasBattery && !force) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastPopupAt < 15_000) return
-        lastPopupAt = now
-        popup?.show(state)
+        if (!force && now - lastPopupAt < 15_000) return
+        if (popup?.show(state) == true) {
+            lastPopupAt = now
+            PodsRepo.log("Battery card shown")
+        }
+    }
+
+    /** The AirPods repeat themselves a lot while sitting in the case; log a line only when it changes. */
+    private fun logOnce(line: String) {
+        val key = line.substringBefore(" = ").substringBefore(":")
+        if (lastLogged[key] == line) return
+        lastLogged[key] = line
+        PodsRepo.log(line)
     }
 
     // ---- notification ----

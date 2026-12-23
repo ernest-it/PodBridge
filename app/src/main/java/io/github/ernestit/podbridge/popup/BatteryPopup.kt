@@ -30,8 +30,14 @@ class BatteryPopup(private val context: Context) {
     private var view: View? = null
     private val hide = Runnable { dismiss() }
 
-    fun show(state: PodsState) {
-        if (!Settings.canDrawOverlays(context)) return
+    val isShowing: Boolean get() = view != null
+
+    /** Returns false when the card could not be put on screen. */
+    fun show(state: PodsState): Boolean {
+        if (!Settings.canDrawOverlays(context)) {
+            PodsRepo.log("Battery card not shown: allow \"display over other apps\" for PodBridge")
+            return false
+        }
         dismiss()
         val card = build(state)
         val params = WindowManager.LayoutParams(
@@ -48,8 +54,10 @@ class BatteryPopup(private val context: Context) {
             windowManager.addView(card, params)
             view = card
             handler.postDelayed(hide, 6000)
+            return true
         } catch (e: Exception) {
             PodsRepo.log("Could not show the battery card: " + e.message)
+            return false
         }
     }
 

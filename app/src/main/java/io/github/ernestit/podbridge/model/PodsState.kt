@@ -69,6 +69,7 @@ object PodsRepo {
 
     /** Set by the service while it runs: drop the control channel and connect again. */
     @Volatile var reconnect: (() -> Unit)? = null
+    @Volatile var showBatteryCard: (() -> Unit)? = null
 
     fun update(change: (PodsState) -> PodsState) = _state.update(change)
 
