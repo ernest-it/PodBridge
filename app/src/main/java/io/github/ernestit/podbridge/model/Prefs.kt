@@ -23,6 +23,11 @@ class Prefs(context: Context) {
 
     fun rememberSetting(id: Int, on: Boolean) = sp.edit().putBoolean("setting_" + id, on).apply()
 
+    /** Send the phone's volume to the AirPods again when playback starts, so the two cannot drift apart. */
+    var keepVolumeInStep: Boolean
+        get() = sp.getBoolean("keepVolumeInStep", true)
+        set(v) = sp.edit().putBoolean("keepVolumeInStep", v).apply()
+
     /** Lower media volume while conversation awareness hears you speaking. */
     var lowerVolumeWhenSpeaking: Boolean
         get() = sp.getBoolean("lowerVolumeWhenSpeaking", true)

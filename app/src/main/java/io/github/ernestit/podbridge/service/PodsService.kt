@@ -17,7 +17,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -71,6 +73,26 @@ class PodsService : Service() {
     private var lastLidOpen: Boolean? = null
     private var lastNotificationText: String? = null
     private var caseWasPresent = false
+    private var lastBroadcastAt = 0L
+    private var mediaWasPlaying = false
+    private var lastResyncLogAt = 0L
+
+    /**
+     * AirPods keep their own copy of the volume. It can drift from the phone's when playback
+     * stops and starts again, which sounds like a jump in loudness that the volume bar does
+     * not show. Sending the phone's volume again whenever playback starts puts them back in step.
+     */
+    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+            val playing = configs.any {
+                val usage = it.audioAttributes.usage
+                usage == AudioAttributes.USAGE_MEDIA || usage == AudioAttributes.USAGE_GAME || usage == AudioAttributes.USAGE_UNKNOWN
+            }
+            if (playing && !mediaWasPlaying) scheduleVolumeResync("playback started")
+            mediaWasPlaying = playing
+        }
+    }
+    private var pendingResync: Runnable? = null
     private val lastLogged = HashMap<String, String>()
 
     private val receiver = object : BroadcastReceiver() {
@@ -118,6 +140,7 @@ class PodsService : Service() {
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
         }
         registerReceiver(receiver, filter)
+        audio.registerAudioPlaybackCallback(playbackCallback, main)
 
         if (has(Manifest.permission.BLUETOOTH_SCAN)) {
             scanner = ProximityScanner(this, { PodsRepo.log(it) }) { info -> main.post { onProximity(info) } }.also { it.start() }
@@ -138,6 +161,11 @@ class PodsService : Service() {
             unregisterReceiver(receiver)
         } catch (_: Exception) {
         }
+        try {
+            audio.unregisterAudioPlaybackCallback(playbackCallback)
+        } catch (_: Exception) {
+        }
+        pendingResync?.let { main.removeCallbacks(it) }
         scanner?.stop()
         endSession()
         popup?.dismiss()
@@ -340,6 +368,7 @@ class PodsService : Service() {
         val before = PodsRepo.state.value.budsInEar
         PodsRepo.update { it.copy(primaryEar = e.primary, secondaryEar = e.secondary) }
         val after = PodsRepo.state.value.budsInEar
+        if (before != after) scheduleVolumeResync("an AirPod was taken out or put in")
         if (!prefs.autoPause || before == after) return
         if (after < before && after < 2) {
             if (audio.isMusicActive) {
@@ -388,6 +417,31 @@ class PodsService : Service() {
         }
     }
 
+    private fun scheduleVolumeResync(reason: String) {
+        if (!prefs.keepVolumeInStep || target == null) return
+        pendingResync?.let { main.removeCallbacks(it) }
+        val run = Runnable { resyncVolume(reason) }
+        pendingResync = run
+        main.postDelayed(run, 600)
+    }
+
+    /** Sends the phone's current media volume to the AirPods again. The level itself does not change. */
+    private fun resyncVolume(reason: String) {
+        pendingResync = null
+        if (target == null || volumeBeforeSpeaking != null) return
+        try {
+            val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, current, 0)
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastResyncLogAt > 20_000) {
+                lastResyncLogAt = now
+                PodsRepo.log("Volume " + current + "/" + audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) + " sent again (" + reason + ")")
+            }
+        } catch (e: Exception) {
+            PodsRepo.log("Could not re-send the volume: " + e.message)
+        }
+    }
+
     // ---- nearby broadcast: battery fallback and the lid ----
 
     private fun onProximity(info: ProximityInfo) {
@@ -395,7 +449,12 @@ class PodsService : Service() {
         // trust a broadcast that is clearly right next to the phone.
         if (info.rssi < NEAR_RSSI) return
         val state = PodsRepo.state.value
-        val lidJustOpened = lastLidOpen == false && info.lidOpen
+        // A closed case goes quiet, so the first broadcast after a silence with the lid up
+        // also means the case was just opened.
+        val now = SystemClock.elapsedRealtime()
+        val afterSilence = lastBroadcastAt == 0L || now - lastBroadcastAt > 20_000
+        lastBroadcastAt = now
+        val lidJustOpened = info.lidOpen && (lastLidOpen == false || afterSilence)
         lastLidOpen = info.lidOpen
 
         if (!state.controlConnected) {
@@ -416,16 +475,25 @@ class PodsService : Service() {
         } else {
             PodsRepo.update { it.copy(lidOpen = info.lidOpen, case = it.case ?: reading(info.case, info.caseCharging)) }
         }
-        if (lidJustOpened) showPopup()
+        if (lidJustOpened) {
+            PodsRepo.log("Case lid opened")
+            showPopup()
+        }
     }
 
     private fun reading(level: Int?, charging: Boolean): BatteryReading? =
         level?.let { BatteryReading(it, if (charging) ChargeState.CHARGING else ChargeState.DISCHARGING) }
 
     private fun showPopup(force: Boolean = false) {
-        if (!prefs.popup && !force) return
+        if (!prefs.popup && !force) {
+            logOnce("Battery card: switched off in PodBridge")
+            return
+        }
         val state = PodsRepo.state.value
-        if (!state.hasBattery && !force) return
+        if (!state.hasBattery && !force) {
+            PodsRepo.log("Battery card: no battery level yet, so nothing to show")
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         if (!force && now - lastPopupAt < 15_000) return
         if (popup?.show(state) == true) {
@@ -486,7 +554,7 @@ class PodsService : Service() {
         private const val CHANNEL_ID = "status"
         private const val NOTIFICATION_ID = 1
         private const val MAX_ATTEMPTS = 4
-        private const val NEAR_RSSI = -60
+        private const val NEAR_RSSI = -65
 
         @Volatile var running = false
             private set

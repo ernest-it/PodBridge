@@ -268,6 +268,7 @@ private fun PhoneSettingsSection(prefs: Prefs, overlayGranted: Boolean, onReques
         var autoPause by remember { mutableStateOf(prefs.autoPause) }
         var popup by remember { mutableStateOf(prefs.popup) }
         var lower by remember { mutableStateOf(prefs.lowerVolumeWhenSpeaking) }
+        var inStep by remember { mutableStateOf(prefs.keepVolumeInStep) }
 
         ToggleRow("Pause when an AirPod is removed", "Resumes when you put it back in.", autoPause, true) {
             autoPause = it
@@ -276,6 +277,10 @@ private fun PhoneSettingsSection(prefs: Prefs, overlayGranted: Boolean, onReques
         ToggleRow("Lower volume when you speak", "Used with Conversation Awareness.", lower, true) {
             lower = it
             prefs.lowerVolumeWhenSpeaking = it
+        }
+        ToggleRow("Keep volume in step", "Sends the phone's volume to the AirPods again when playback starts, to stop sudden loudness jumps.", inStep, true) {
+            inStep = it
+            prefs.keepVolumeInStep = it
         }
         ToggleRow("Battery card", "Shows left, right and case battery when the AirPods connect or the case opens.", popup, true) {
             popup = it

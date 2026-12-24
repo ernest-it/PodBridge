@@ -17,6 +17,7 @@ class ProximityScanner(
     private var running = false
     private var lastRaw = ""
     private var lastRawAt = 0L
+    private var seen = 0
 
     /** Records the raw broadcast when it changes, so a wrong reading can be diagnosed from the log. */
     private fun logRaw(data: ByteArray, rssi: Int) {
@@ -33,6 +34,8 @@ class ProximityScanner(
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val data = result.scanRecord?.getManufacturerSpecificData(ProximityParser.APPLE_COMPANY_ID)
             val info = ProximityParser.parse(data, result.rssi) ?: return
+            // The first one is always recorded: it proves that broadcasts reach this app at all.
+            if (seen++ == 0) log("First AirPods broadcast received (signal " + result.rssi + ", " + info.modelName + ")")
             logRaw(data!!, result.rssi)
             onInfo(info)
         }
@@ -59,12 +62,13 @@ class ProximityScanner(
             )
             .build()
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
             .setReportDelay(0)
             .build()
         try {
             scanner.startScan(listOf(filter), settings, callback)
             running = true
+            log("Listening for the case being opened")
         } catch (e: SecurityException) {
             log("No permission to scan: " + e.message)
         }
