@@ -28,7 +28,7 @@ sealed interface AapEvent {
     data class Control(val id: Int, val value: Int, val value2: Int) : AapEvent
     data class ConversationLevel(val level: Int) : AapEvent
     data class DeviceInfo(val strings: List<String>) : AapEvent
-    data class Unknown(val opcode: Int, val size: Int) : AapEvent
+    data class Unknown(val opcode: Int, val size: Int, val hex: String) : AapEvent
 }
 
 /** Identifiers for the "control command" packet (opcode 0x0009). */
@@ -100,7 +100,7 @@ object Aap {
             OP_CONTROL -> if (p.size >= 8) AapEvent.Control(u(p, 6), u(p, 7), if (p.size > 8) u(p, 8) else 0) else null
             OP_CONVERSATION -> if (p.size >= 10) AapEvent.ConversationLevel(u(p, 9)) else null
             OP_DEVICE_INFO -> AapEvent.DeviceInfo(readableStrings(p, 6))
-            else -> AapEvent.Unknown(opcode, p.size)
+            else -> AapEvent.Unknown(opcode, p.size, p.take(24).joinToString(" ") { String.format("%02X", it.toInt() and 0xFF) })
         }
     }
 

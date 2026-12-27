@@ -93,6 +93,7 @@ class PodsService : Service() {
         }
     }
     private var pendingResync: Runnable? = null
+    private var nudgeRestore: Runnable? = null
     private val lastLogged = HashMap<String, String>()
 
     private val receiver = object : BroadcastReceiver() {
@@ -166,6 +167,7 @@ class PodsService : Service() {
         } catch (_: Exception) {
         }
         pendingResync?.let { main.removeCallbacks(it) }
+        nudgeRestore?.let { main.removeCallbacks(it); it.run() }
         scanner?.stop()
         endSession()
         popup?.dismiss()
@@ -346,7 +348,11 @@ class PodsService : Service() {
                 PodsRepo.log("Device info: " + s.take(6).joinToString(" | "))
                 PodsRepo.update { it.copy(modelName = s.getOrNull(1) ?: it.modelName, firmware = s.getOrNull(4) ?: it.firmware) }
             }
-            is AapEvent.Unknown -> PodsRepo.log("Unhandled packet, opcode 0x" + String.format("%04X", event.opcode) + ", " + event.size + " bytes")
+            is AapEvent.Unknown -> {
+                PodsRepo.log("Unhandled packet, opcode 0x" + String.format("%04X", event.opcode) + ", " + event.size + " bytes: " + event.hex)
+                // These arrive whenever sound stops or starts again, which is when the AirPods' volume drifts.
+                if (event.opcode == 0x000E || event.opcode == 0x004C || event.opcode == 0x0055) scheduleVolumeResync("AirPods audio state changed")
+            }
         }
     }
 
@@ -422,7 +428,7 @@ class PodsService : Service() {
         pendingResync?.let { main.removeCallbacks(it) }
         val run = Runnable { resyncVolume(reason) }
         pendingResync = run
-        main.postDelayed(run, 600)
+        main.postDelayed(run, 250)
     }
 
     /** Sends the phone's current media volume to the AirPods again. The level itself does not change. */
@@ -431,11 +437,28 @@ class PodsService : Service() {
         if (target == null || volumeBeforeSpeaking != null) return
         try {
             val current = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC, current, 0)
+            if (current <= 0 || nudgeRestore != null) return
+            // Android does not pass a volume on to the AirPods when it equals the one it sent last,
+            // so setting the same level again does nothing. Go one step down and straight back up:
+            // two real changes, and the second one puts the AirPods on the phone's level.
+            val stepDown = current - 1
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, stepDown, 0)
+            val restore = Runnable {
+                nudgeRestore = null
+                try {
+                    // Leave it alone if the volume was changed in the meantime.
+                    if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) == stepDown) {
+                        audio.setStreamVolume(AudioManager.STREAM_MUSIC, current, 0)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            nudgeRestore = restore
+            main.postDelayed(restore, 150)
             val now = SystemClock.elapsedRealtime()
             if (now - lastResyncLogAt > 20_000) {
                 lastResyncLogAt = now
-                PodsRepo.log("Volume " + current + "/" + audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) + " sent again (" + reason + ")")
+                PodsRepo.log("Volume " + current + "/" + audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) + " sent again with a one-step nudge (" + reason + ")")
             }
         } catch (e: Exception) {
             PodsRepo.log("Could not re-send the volume: " + e.message)
