@@ -349,7 +349,10 @@ class PodsService : Service() {
                 PodsRepo.update { it.copy(modelName = s.getOrNull(1) ?: it.modelName, firmware = s.getOrNull(4) ?: it.firmware) }
             }
             is AapEvent.Unknown -> {
-                PodsRepo.log("Unhandled packet, opcode 0x" + String.format("%04X", event.opcode) + ", " + event.size + " bytes: " + event.hex)
+                // The same few packets repeat all day; one line each is enough to study them.
+                if (lastLogged.put("packet " + event.hex, "") == null) {
+                    PodsRepo.log("Unhandled packet, opcode 0x" + String.format("%04X", event.opcode) + ", " + event.size + " bytes: " + event.hex)
+                }
                 // These arrive whenever sound stops or starts again, which is when the AirPods' volume drifts.
                 if (event.opcode == 0x000E || event.opcode == 0x004C || event.opcode == 0x0055) scheduleVolumeResync("AirPods audio state changed")
             }
@@ -475,9 +478,12 @@ class PodsService : Service() {
         // A closed case goes quiet, so the first broadcast after a silence with the lid up
         // also means the case was just opened.
         val now = SystemClock.elapsedRealtime()
-        val afterSilence = lastBroadcastAt == 0L || now - lastBroadcastAt > 20_000
+        if (now - lastBroadcastAt > 20_000) lastLidOpen = null
         lastBroadcastAt = now
-        val lidJustOpened = info.lidOpen && (lastLidOpen == false || afterSilence)
+        // With the control channel open the AirPods' own battery levels are known, so a broadcast
+        // that disagrees with them comes from someone else's AirPods.
+        if (state.controlConnected && !agrees(info, state)) return
+        val lidJustOpened = info.lidOpen == true && lastLidOpen != true
         lastLidOpen = info.lidOpen
 
         if (!state.controlConnected) {
@@ -499,9 +505,16 @@ class PodsService : Service() {
             PodsRepo.update { it.copy(lidOpen = info.lidOpen, case = it.case ?: reading(info.case, info.caseCharging)) }
         }
         if (lidJustOpened) {
-            PodsRepo.log("Case lid opened")
+            PodsRepo.log("Case lid opened (signal " + info.rssi + ")")
             showPopup()
         }
+    }
+
+    /** Broadcast levels are in steps of 10, so allow for rounding either way. */
+    private fun agrees(info: ProximityInfo, state: PodsState): Boolean {
+        fun differs(broadcast: Int?, known: BatteryReading?) =
+            broadcast != null && known != null && kotlin.math.abs(broadcast - known.level) > 15
+        return !differs(info.left, state.left) && !differs(info.right, state.right)
     }
 
     private fun reading(level: Int?, charging: Boolean): BatteryReading? =

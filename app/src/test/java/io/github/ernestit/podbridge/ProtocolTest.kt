@@ -79,9 +79,9 @@ class ProtocolTest {
 
     @Test
     fun proximityNotFlipped() {
-        // status 0x2B: not flipped, left in ear (0x02) and right in ear (0x08).
+        // status 0x32: not flipped, one AirPod in the case (0x10), left in ear (0x02).
         // battery 0x98: right 90, left 80. charge 0x57: case and left charging, case 70. lid 0x30: open.
-        val info = ProximityParser.parse(bytes("07 19 01 14 20 2B 98 57 30 00 00"), -40)!!
+        val info = ProximityParser.parse(bytes("07 19 01 14 20 32 98 57 30 00 00"), -40)!!
         assertEquals(0x1420, info.model)
         assertEquals(80, info.left)
         assertEquals(90, info.right)
@@ -90,14 +90,14 @@ class ProtocolTest {
         assertFalse(info.rightCharging)
         assertTrue(info.caseCharging)
         assertTrue(info.leftInEar)
-        assertTrue(info.rightInEar)
-        assertTrue(info.lidOpen)
+        assertFalse(info.rightInEar)
+        assertEquals(true, info.lidOpen)
     }
 
     @Test
     fun proximityFlippedSwapsSides() {
-        // status 0x02: flipped, so bit 0x02 is the right bud. battery 0x98: left 90, right 80.
-        val info = ProximityParser.parse(bytes("07 19 01 14 20 02 98 1F 38 00 00"), -40)!!
+        // status 0x12: flipped, so bit 0x02 is the right bud; one AirPod in the case. battery 0x98: left 90, right 80.
+        val info = ProximityParser.parse(bytes("07 19 01 14 20 12 98 1F 38 00 00"), -40)!!
         assertEquals(90, info.left)
         assertEquals(80, info.right)
         assertNull(info.case)
@@ -105,7 +105,14 @@ class ProtocolTest {
         assertFalse(info.leftCharging)
         assertTrue(info.rightInEar)
         assertFalse(info.leftInEar)
-        assertFalse(info.lidOpen)
+        assertEquals(false, info.lidOpen)
+    }
+
+    @Test
+    fun lidIsUnknownWhileBothAirPodsAreWorn() {
+        // status 0x2B: both in ear, none in the case. The lid byte must not be read as "open".
+        val info = ProximityParser.parse(bytes("07 19 01 14 20 2B 98 0F 00 00 00"), -40)!!
+        assertNull(info.lidOpen)
     }
 
     @Test

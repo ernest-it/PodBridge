@@ -14,7 +14,8 @@ data class ProximityInfo(
     val caseCharging: Boolean,
     val leftInEar: Boolean,
     val rightInEar: Boolean,
-    val lidOpen: Boolean,
+    /** Null when no AirPod is in the case: the lid byte means nothing then. */
+    val lidOpen: Boolean?,
     val rssi: Int,
 ) {
     val modelName: String get() = ProximityParser.modelName(model)
@@ -46,6 +47,10 @@ object ProximityParser {
         val case = chargeAndCase and 0x0F
 
         val lid = u(data, 8)
+        // The lid is only reported by an AirPod sitting in the case. AirPods that are being worn
+        // send other values in this byte, which must not be read as "lid open".
+        // 0x40: this AirPod is in the case, 0x10: one of them is, 0x04: both are.
+        val inCase = (status and 0x54) != 0
 
         return ProximityInfo(
             model = (u(data, 3) shl 8) or u(data, 4),
@@ -57,7 +62,7 @@ object ProximityParser {
             caseCharging = (charge and 0x4) != 0,
             leftInEar = (status and (if (flipped) 0x08 else 0x02)) != 0,
             rightInEar = (status and (if (flipped) 0x02 else 0x08)) != 0,
-            lidOpen = (lid and 0x08) == 0,
+            lidOpen = if (inCase) (lid and 0x08) == 0 else null,
             rssi = rssi,
         )
     }
